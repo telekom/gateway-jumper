@@ -13,6 +13,7 @@ import java.time.Duration;
 import java.time.temporal.ChronoUnit;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 import jumper.config.OauthTokenFetchProperties;
 import jumper.model.TokenInfo;
 import jumper.model.config.OauthCredentials;
@@ -250,7 +251,10 @@ public class TokenCacheService {
               .doOnNext(token -> saveTokenIfFetchMatches(tokenKey, this, token))
               .doOnTerminate(() -> activeFetches.remove(tokenKey, this))
               .doFinally(signal -> activeFetches.remove(tokenKey, this))
-              .cache();
+              .cache()
+              // Restore each coalesced waiter's Reactor context onto ThreadLocals on signal
+              // delivery while keeping the shared fetch under the triggering caller's context.
+              .contextWrite(Function.identity());
     }
   }
 }
