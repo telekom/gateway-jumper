@@ -1,0 +1,27 @@
+src/test/java/jumper/service/TokenCoalescingTracingIntegrationTest.java
+  s_735db1eaadc11a::t_2e1b02e2b603e8 123
+  s_735db1eaadc11a::t_19455daf856c20 305-306
+  s_735db1eaadc11a::t_ad959967a30b93 226-230
+  s_735db1eaadc11a::t_fb35b60fd65bc5 321
+  s_735db1eaadc11a::t_89f654029ee50d 1-122,124-216,218-222,224,232-304,307-309,317-320,322-362
+  s_735db1eaadc11a::t_ff248a26bb53d6 217,223,225,231,310-316
+src/main/java/jumper/service/TokenCacheService.java
+  s_735db1eaadc11a::t_fd568eaa2d63ab 16
+  s_735db1eaadc11a::t_bf374863b71320 254-257
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "4ec2a092752b3cad79c8d72050ce8d094dfca373",
+  "prompts": {},
+  "sessions": {
+    "s_735db1eaadc11a": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_dcf2003b2ffe30I1cKMdnElXvS",
+        "model": "gemini-4-neon"
+      },
+      "human_author": "Miká Juznik <mika.juznik@telekom.de>"
+    }
+  }
+}
