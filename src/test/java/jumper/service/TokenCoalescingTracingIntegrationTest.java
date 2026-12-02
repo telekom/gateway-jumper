@@ -7,6 +7,7 @@ package jumper.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
+import io.micrometer.context.ContextRegistry;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.opentelemetry.api.common.AttributeKey;
@@ -26,6 +27,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import jumper.Constants;
+import jumper.model.TokenInfo;
 import jumper.model.config.JumperConfig;
 import jumper.model.config.OauthCredentials;
 import jumper.util.TokenUtil;
@@ -44,12 +46,17 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
 import reactor.netty.DisposableServer;
 import reactor.netty.http.server.HttpServer;
 
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-    properties = {"jumper.warmup.enabled=false"})
+    properties = {
+      "jumper.warmup.enabled=false",
+      "jumper.oauth.token-fetch.request-wait-timeout=15s",
+      "jumper.oauth.token-fetch.overall-timeout=15s"
+    })
 @ActiveProfiles("test")
 @AutoConfigureMetrics
 @AutoConfigureTracing
@@ -72,6 +79,7 @@ class TokenCoalescingTracingIntegrationTest {
 
   @Autowired private MeterRegistry meterRegistry;
   @Autowired private RecordingSpanProcessor spanProcessor;
+  @Autowired private TokenCacheService tokenCacheService;
 
   private DisposableServer mockIdp;
   private DisposableServer mockProvider;
@@ -247,6 +255,41 @@ class TokenCoalescingTracingIntegrationTest {
                   .isEqualTo(incomingB.getSpanId());
               assertThat(outgoingB.getSpanId()).isEqualTo(providerB.b3SpanId());
             });
+  }
+
+  @Test
+  void coalescedWaitersRestoreTheirOwnThreadLocalsWhenSharedFetchCompletes() {
+    String contextKey = "token-coalescing-test.request-id";
+    String tokenKey = "token-coalescing-test.token-key";
+    ThreadLocal<String> requestId = new ThreadLocal<>();
+    ContextRegistry.getInstance().registerThreadLocalAccessor(contextKey, requestId);
+    try {
+      Sinks.One<TokenInfo> idpResponse = Sinks.one();
+      Mono<TokenInfo> sharedFetch =
+          tokenCacheService.getOrCreateFetch(tokenKey, idpResponse.asMono()).publisher();
+      Map<String, String> observedRequestIds = new ConcurrentHashMap<>();
+
+      sharedFetch
+          .doOnNext(ignored -> observedRequestIds.put("a", String.valueOf(requestId.get())))
+          .contextWrite(reactor.util.context.Context.of(contextKey, "request-a"))
+          .subscribe();
+      sharedFetch
+          .doOnNext(ignored -> observedRequestIds.put("b", String.valueOf(requestId.get())))
+          .contextWrite(reactor.util.context.Context.of(contextKey, "request-b"))
+          .subscribe();
+
+      TokenInfo token = new TokenInfo();
+      token.setAccessToken(SHARED_ACCESS_TOKEN);
+      token.setExpiresIn(TOKEN_LIFETIME_SECONDS);
+      idpResponse.tryEmitValue(token).orThrow();
+
+      assertThat(observedRequestIds)
+          .as("each attached waiter must observe its own ThreadLocals, not the triggering one's")
+          .containsExactlyInAnyOrderEntriesOf(Map.of("a", "request-a", "b", "request-b"));
+    } finally {
+      ContextRegistry.getInstance().removeThreadLocalAccessor(contextKey);
+      tokenCacheService.evictToken(tokenKey);
+    }
   }
 
   @Test
