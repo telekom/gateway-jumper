@@ -65,6 +65,8 @@ class TokenCoalescingTracingIntegrationTest {
   private static final String TARDIS_TRACE_ID_B = "tardis-trace-b";
 
   private static final String SHARED_ACCESS_TOKEN = "shared-external-oauth-token";
+  private static final int TOKEN_LIFETIME_SECONDS = 300;
+  private static final int REFRESH_WINDOW_TOKEN_LIFETIME_SECONDS = 25;
 
   @LocalServerPort private int localPort;
 
@@ -74,6 +76,7 @@ class TokenCoalescingTracingIntegrationTest {
   private DisposableServer mockIdp;
   private DisposableServer mockProvider;
   private AtomicInteger idpCallCount;
+  private volatile int firstTokenLifetimeSeconds;
   private CountDownLatch idpRequestArrived;
   private CompletableFuture<Void> releaseIdpResponse;
   private Map<String, CapturedProviderRequest> capturedProviderRequests;
@@ -85,12 +88,7 @@ class TokenCoalescingTracingIntegrationTest {
     idpRequestArrived = new CountDownLatch(1);
     releaseIdpResponse = new CompletableFuture<>();
     capturedProviderRequests = new ConcurrentHashMap<>();
-
-    String tokenResponseJson =
-        """
-        {"access_token":"%s","token_type":"bearer","expires_in":300}
-        """
-            .formatted(SHARED_ACCESS_TOKEN);
+    firstTokenLifetimeSeconds = TOKEN_LIFETIME_SECONDS;
 
     mockIdp =
         HttpServer.create()
@@ -98,7 +96,15 @@ class TokenCoalescingTracingIntegrationTest {
             .port(0)
             .handle(
                 (req, res) -> {
-                  idpCallCount.incrementAndGet();
+                  int lifetime =
+                      idpCallCount.incrementAndGet() == 1
+                          ? firstTokenLifetimeSeconds
+                          : TOKEN_LIFETIME_SECONDS;
+                  String tokenResponseJson =
+                      """
+                      {"access_token":"%s","token_type":"bearer","expires_in":%d}
+                      """
+                          .formatted(SHARED_ACCESS_TOKEN, lifetime);
                   idpRequestArrived.countDown();
                   return Mono.fromFuture(releaseIdpResponse)
                       .then(
@@ -243,6 +249,65 @@ class TokenCoalescingTracingIntegrationTest {
             });
   }
 
+  @Test
+  void backgroundRefreshStaysUnderTheRequestThatTriggeredIt() {
+    firstTokenLifetimeSeconds = REFRESH_WINDOW_TOKEN_LIFETIME_SECONDS;
+    releaseIdpResponse.complete(null);
+    WebClient client = WebClient.create("http://127.0.0.1:" + localPort);
+    String remoteApiUrl = "http://127.0.0.1:" + mockProvider.port();
+    String tokenEndpoint = "http://127.0.0.1:" + mockIdp.port() + "/token";
+    String jumperConfigBase64 = buildExternalOauthJumperConfig(remoteApiUrl, tokenEndpoint);
+    String consumerToken = TokenUtil.getConsumerAccessToken();
+
+    ResponseEntity<String> primingResponse =
+        sendProxyRequest(
+                client,
+                "/req-a",
+                remoteApiUrl,
+                tokenEndpoint,
+                jumperConfigBase64,
+                consumerToken,
+                TRACE_ID_A,
+                SPAN_ID_A,
+                TARDIS_TRACE_ID_A)
+            .block(Duration.ofSeconds(5));
+    assertThat(primingResponse).isNotNull();
+    assertThat(primingResponse.getStatusCode().value()).isEqualTo(200);
+
+    ResponseEntity<String> refreshTriggerResponse =
+        sendProxyRequest(
+                client,
+                "/req-b",
+                remoteApiUrl,
+                tokenEndpoint,
+                jumperConfigBase64,
+                consumerToken,
+                TRACE_ID_B,
+                SPAN_ID_B,
+                TARDIS_TRACE_ID_B)
+            .block(Duration.ofSeconds(5));
+    assertThat(refreshTriggerResponse).isNotNull();
+    assertThat(refreshTriggerResponse.getStatusCode().value()).isEqualTo(200);
+
+    await()
+        .atMost(Duration.ofSeconds(5))
+        .untilAsserted(
+            () -> {
+              assertThat(idpCallCount)
+                  .as("request B should hit the cache and start exactly one background refresh")
+                  .hasValue(2);
+              SpanData incomingB = findIncomingSpan(TRACE_ID_B);
+              assertThat(incomingB).isNotNull();
+              assertThat(idpSpans())
+                  .as("background refresh IdP span should be a child of request B's incoming span")
+                  .anySatisfy(
+                      span -> {
+                        assertThat(span.getTraceId()).isEqualTo(TRACE_ID_B);
+                        assertThat(span.getParentSpanId()).isEqualTo(incomingB.getSpanId());
+                      });
+            });
+  }
+
   private Mono<ResponseEntity<String>> sendProxyRequest(
       WebClient client,
       String path,
@@ -312,10 +377,13 @@ class TokenCoalescingTracingIntegrationTest {
   }
 
   private SpanData findIdpSpan() {
+    return idpSpans().stream().findFirst().orElse(null);
+  }
+
+  private List<SpanData> idpSpans() {
     return spanProcessor.endedSpans().stream()
         .filter(span -> "outgoing request: idp".equals(span.getName()))
-        .findFirst()
-        .orElse(null);
+        .toList();
   }
 
   private record CapturedProviderRequest(String b3TraceId, String b3SpanId, String authorization) {}

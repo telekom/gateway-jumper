@@ -251,6 +251,7 @@ public class TokenFetchService {
     recentBackgroundRefreshAttempts.put(tokenKey, Boolean.TRUE);
     refresh
         .publisher()
+        .contextCapture()
         .subscribe(
             ignored -> {}, error -> recordBackgroundRefreshFailure(tokenEndpoint, tokenKey, error));
   }
