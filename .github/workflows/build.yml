@@ -81,6 +81,7 @@ jobs:
           distribution: ${{ env.JAVA_DISTRIBUTION }}
           java-version: ${{ env.JAVA_VERSION }}
           cache: "maven"
+          problem-matcher: true
       - name: Build and test with Maven
         run: mvn -B -U package
       - name: Upload test results
