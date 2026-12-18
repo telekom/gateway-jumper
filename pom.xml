@@ -19,7 +19,7 @@ SPDX-License-Identifier: Apache-2.0
 	<parent>
 		<groupId>org.springframework.boot</groupId>
 		<artifactId>spring-boot-starter-parent</artifactId>
-		<version>4.1.1</version>
+		<version>4.1.4</version>
 	</parent>
 
 	<properties>
@@ -31,7 +31,7 @@ SPDX-License-Identifier: Apache-2.0
 		<jackson-2-bom.version>2.21.7</jackson-2-bom.version>
 
 		<cucumber.version>7.34.7</cucumber.version>
-		<wiremock.version>3.13.2</wiremock.version>
+		<wiremock.version>3.13.3</wiremock.version>
 		<jsonwebtoken.version>0.13.0</jsonwebtoken.version>
 
 		<jib-maven-plugin.version>3.5.2</jib-maven-plugin.version>
@@ -45,7 +45,7 @@ SPDX-License-Identifier: Apache-2.0
 			Do not edit by hand: the .github/workflows/update-base-image.yml workflow
 			raises a pull request whenever the tag resolves to a new digest.
 		-->
-		<jib.base-image>gcr.io/distroless/java25-debian13:nonroot@sha256:573ef04c0f84aaf4b34e0cb6eeef91c25a83290334586c4c44ef41ecae13a25e</jib.base-image>
+		<jib.base-image>gcr.io/distroless/java25-debian13:nonroot@sha256:1824306a43ade0e23658a606e8b6bd4422778a5e5d437cfc7c4035dce32396ca</jib.base-image>
 	</properties>
 
 	<dependencyManagement>
