@@ -86,8 +86,7 @@ public class RequestFilter extends AbstractGatewayFilterFactory<RequestFilter.Co
           enrichTracingWithDataFrom(readOnlyRequest);
 
           JumperConfig jumperConfig = jumperConfigService.resolveJumperConfig(readOnlyRequest);
-          ExchangeStateManager.setMeshRoute(
-              exchange, Objects.nonNull(jumperConfig.getInternalTokenEndpoint()));
+          ExchangeStateManager.setMeshRoute(exchange, jumperConfig.isMeshRoute());
 
           // calculate routing stuff and add it to exchange and JumperConfig
           URI finalApiUri =
@@ -114,17 +113,11 @@ public class RequestFilter extends AbstractGatewayFilterFactory<RequestFilter.Co
 
           if (!jumperConfig.getRemoteApiUrl().startsWith(Constants.LOCALHOST_ISSUER_SERVICE)) {
 
-            if (Objects.nonNull(jumperConfig.getInternalTokenEndpoint())) {
+            if (jumperConfig.isMeshRoute()) {
               // GW-2-GW MESH TOKEN GENERATION
               log.debug("----------------GATEWAY MESH-------------");
               jumperInfoRequest.ifPresent(
                   i -> i.setInfoScenario(false, false, true, false, false, false));
-
-              HeaderUtil.removeHeader(requestMutationBuilder, Constants.HEADER_CONSUMER_TOKEN);
-              HeaderUtil.addHeader(
-                  requestMutationBuilder,
-                  Constants.HEADER_CONSUMER_TOKEN,
-                  jumperConfig.getAuthorizationToken());
 
               checkForInternetFacingZone(
                   requestMutationBuilder,
@@ -319,7 +312,7 @@ public class RequestFilter extends AbstractGatewayFilterFactory<RequestFilter.Co
    */
   private void recordSpacegateTokenForwarding(
       JumperConfig jumperConfig, ServerHttpRequest outgoingRequest) {
-    if (Objects.nonNull(jumperConfig.getInternalTokenEndpoint())
+    if (jumperConfig.isMeshRoute()
         || !outgoingRequest.getHeaders().containsHeader(Constants.HEADER_X_SPACEGATE_TOKEN)) {
       return;
     }

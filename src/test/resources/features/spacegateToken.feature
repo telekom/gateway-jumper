@@ -7,7 +7,6 @@ Feature: X-Spacegate-Token header is added on mesh hops and counted when it reac
 
   Scenario: Consumer from internet facing zone calls proxy route, consumer token sent in X-Spacegate-Token, not counted
     Given ProxyRoute headers are set for a consumer from zone space
-    And IDP set to provide internal token
     And request header api_base_path is set to /eni/spacegate-token-mesh/v1
     And API provider set to respond with a 200 status code
     When consumer calls the proxy route
@@ -17,7 +16,6 @@ Feature: X-Spacegate-Token header is added on mesh hops and counted when it reac
 
   Scenario: Consumer from internal zone calls proxy route, no X-Spacegate-Token sent
     Given ProxyRoute headers are set
-    And IDP set to provide internal token
     And API provider set to respond with a 200 status code
     When consumer calls the proxy route
     Then API Provider receives authorization MeshToken

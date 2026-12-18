@@ -76,7 +76,6 @@ Feature: X-Spacegate OAuth headers are counted when the legacy external IdP flow
   Scenario: Mesh hop forwards X-Spacegate OAuth headers to the provider zone, not counted
     Given ProxyRoute headers are set
     And request header api_base_path is set to /eni/spacegate-oauth-mesh/v1
-    And IDP set to provide internal token
     And spacegate oauth headers set
     And API provider set to respond with a 200 status code
     When consumer calls the proxy route
