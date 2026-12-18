@@ -25,12 +25,10 @@ SPDX-License-Identifier: Apache-2.0
 	<properties>
 		<java.version>25</java.version>
 		<spring-cloud.version>2025.1.3</spring-cloud.version>
-		<!-- Override the Spring Boot managed Jackson/OpenTelemetry versions to get security fixes.
+		<!-- Override the Spring Boot managed Jackson versions to get security fixes.
 			Remove these when the Spring Boot parent manages these versions or newer. -->
 		<jackson-bom.version>3.1.7</jackson-bom.version>
 		<jackson-2-bom.version>2.21.7</jackson-2-bom.version>
-		<opentelemetry.version>1.67.0</opentelemetry.version>
-		<guava.version>33.7.2-jre</guava.version>
 
 		<cucumber.version>7.34.7</cucumber.version>
 		<wiremock.version>3.13.3</wiremock.version>
@@ -75,12 +73,6 @@ SPDX-License-Identifier: Apache-2.0
 				<version>${spring-cloud.version}</version>
 				<type>pom</type>
 				<scope>import</scope>
-			</dependency>
-			<!-- Override Guava from WireMock to get security fixes (CVE in <= 33.7.1-jre). -->
-			<dependency>
-				<groupId>com.google.guava</groupId>
-				<artifactId>guava</artifactId>
-				<version>${guava.version}</version>
 			</dependency>
 		</dependencies>
 	</dependencyManagement>
@@ -165,8 +157,6 @@ SPDX-License-Identifier: Apache-2.0
 		<dependency>
 			<groupId>io.opentelemetry</groupId>
 			<artifactId>opentelemetry-exporter-zipkin</artifactId>
-			<!-- Final 1.x release; removed from opentelemetry-bom in 1.65+. -->
-			<version>1.64.0</version>
 		</dependency>
 
 		<!-- Required so the OpenTelemetry bridge can emit/consume B3 propagation
