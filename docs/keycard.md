@@ -1,6 +1,6 @@
-# Case 3A: delegated Echo through Kong and Jumper
+# Cases 3A and 3B: delegated Echo through Kong and Jumper
 
-The SPA makes one GET. Jumper exchanges the route token (T1) for a separate user token
+The SPA or BFF makes one GET. Jumper exchanges the route token (T1) for a separate user token
 (T2) for an independent resource server. The `keycard` Spring profile replaces the normal proxy,
 listener and event routes. Only the gateway receives the OAuth credential.
 
@@ -15,7 +15,8 @@ Jumper and Echo require the signed JWT header `typ: at+jwt` for both access toke
 They reject a missing type or a generic `JWT`.
 Jumper checks the signature and issuer against the configured zone. It requires an unexpired
 user token with a nonblank subject and a single exact route audience, including the path.
-The signed `keycard_app_id` and `client_id` must identify the configured SPA. `target` must
+The signed `keycard_app_id` and `client_id` must match one configured pair, either the SPA
+or the optional BFF. Mixed pairs are denied before exchange. `target` must
 name the expected Echo resource as a string or an entry in a string list. Required gateway
 scopes, if configured, are matched as whole entries in `scope`. The pilot uses no scopes.
 
@@ -59,9 +60,9 @@ Other upstream HTTP errors keep their status without the error body. A valid T1 
 does not guarantee a downstream grant. Verify `keycard_app_id` on the live exchanged
 token corresponds to the gateway application before declaring the pilot successful.
 
-## Trace a failed SPA call
+## Trace a failed SPA or BFF call
 
-Open **Gateway calls** in the SPA and copy `X-Keycard-Request-Id` from the response
+Open **Gateway calls** in the SPA or BFF and copy `X-Keycard-Request-Id` from the response
 headers. `X-Keycard-Failure` carries a stage and a fixed reason code on failure. Search the gateway and Echo JSON logs by
 `request_id`. Jumper assigns a new ID per GET (including a retry), ignores browser-supplied
 IDs, and sends its ID to Echo. The ID is local to these services; use timestamps to compare
@@ -78,7 +79,7 @@ stack traces, HTTP bodies, tokens, credentials or user claims.
 
 | Stage | Examples | Check |
 | --- | --- | --- |
-| `T1` | `missing_bearer`, `jwt_verification_failed`, `audience_mismatch`, `spa_client_mismatch`, `target_mismatch` | SPA authorization, issuer keys, route audience, client configuration and consent |
+| `T1` | `missing_bearer`, `jwt_verification_failed`, `audience_mismatch`, `caller_app_mismatch`, `spa_client_mismatch`, `bff_client_mismatch`, `target_mismatch` | Check the signed application and its paired OAuth client ID, issuer, audience and target |
 | `EXCHANGE` | `invalid_grant`, `invalid_target`, `invalid_scope`, `exchange_rejected`, `gateway_auth_rejected`, `exchange_rate_limited`, `invalid_issued_token_type` | Inspect the peer status, Keycard Activity, gateway Secret and exchange response contract |
 | `T2` | `subject_mismatch`, `gateway_app_mismatch`, `upstream_scope_missing` | Verify the exchanged token represents the original user and expected gateway for Echo |
 | `UPSTREAM` | `upstream_http_error`, `upstream_redirect`, `invalid_echo_result` | Compare Echo's log for the same ID and the configured upstream endpoint |
@@ -103,6 +104,11 @@ Set `VALUES` to a non-secret file like the following. Use the zone's discovery d
 for `issuer` and `jwks`. Copy `spaClientId` and `audience` from the SPA's `clientId` and
 `gatewayResource`. The SPA's `gatewayUrl` must equal the route URL. Use the SPA application
 identifier for `caller` and `poc_contract.routes.api.upstream_resource` for `expectedTarget`.
+For Case 3B, also set `jumper.keycard.bff-caller` and `jumper.keycard.bff-client-id`
+(`JUMPER_KEYCARD_BFFCALLER` and `JUMPER_KEYCARD_BFFCLIENTID`) to the BFF's Keycard
+application identifier and Keycard OAuth client ID. Use neither the Entra client ID nor
+the gateway exchange credential. Omit both to allow only the SPA. The BFF calls the
+same route server-side and needs no browser CORS change.
 Set `gatewayApplication` to the gateway application identifier, not the management ID or
 OAuth client ID. Set both scope lists from the applied route. Deploy the resource server separately.
 
@@ -112,6 +118,8 @@ issuer: https://zone.example.invalid
 jwks: https://zone.example.invalid/openidconnect/jwks
 caller: urn:example:spa
 spaClientId: example-pkce
+bffCaller: urn:example:bff
+bffClientId: example-confidential
 audience: https://gateway.example.invalid/poc/echo-api/v1
 expectedTarget: https://echo.example.invalid/api/v1
 gatewayScopes: []

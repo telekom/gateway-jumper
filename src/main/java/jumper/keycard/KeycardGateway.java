@@ -60,10 +60,15 @@ record KeycardGateway(
   private Mono<ServerResponse> authorize(Jwt token, KeycardRequestLog audit) {
     Map<String, Object> claims = token.getClaims();
     requireUser(token, config.audience(), 401);
-    if (!config.caller().equals(claims.get("keycard_app_id")))
-      return audit.reject(403, "spa_app_mismatch");
-    if (!config.spaClientId().equals(claims.get("client_id")))
-      return audit.reject(403, "spa_client_mismatch");
+    Object application = claims.get("keycard_app_id");
+    Object client = claims.get("client_id");
+    if (config.caller().equals(application)) {
+      if (!config.spaClientId().equals(client)) return audit.reject(403, "spa_client_mismatch");
+    } else if (config.bffCaller() != null && config.bffCaller().equals(application)) {
+      if (!config.bffClientId().equals(client)) return audit.reject(403, "bff_client_mismatch");
+    } else {
+      return audit.reject(403, "caller_app_mismatch");
+    }
     if (!hasTarget(claims.get("target"))) return audit.reject(403, "target_mismatch");
     if (!hasScopes(token, config.gatewayScopes()))
       return audit.reject(403, "gateway_scope_missing");

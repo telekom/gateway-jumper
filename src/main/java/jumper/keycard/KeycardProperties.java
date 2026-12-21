@@ -17,6 +17,8 @@ public record KeycardProperties(
     URI expectedTarget,
     String caller,
     String spaClientId,
+    String bffCaller,
+    String bffClientId,
     Set<String> gatewayScopes,
     Set<String> upstreamScopes,
     String gatewayApplication) {
@@ -44,6 +46,17 @@ public record KeycardProperties(
     if (caller == null || caller.isBlank() || spaClientId == null || spaClientId.isBlank()) {
       throw new IllegalArgumentException(
           "Both SPA application identifier and OAuth client ID are required");
+    }
+    if (bffCaller != null || bffClientId != null) {
+      if (bffCaller == null
+          || bffCaller.isBlank()
+          || bffClientId == null
+          || bffClientId.isBlank()
+          || caller.equals(bffCaller)
+          || spaClientId.equals(bffClientId)) {
+        throw new IllegalArgumentException(
+            "Configure a distinct BFF application and OAuth client ID together");
+      }
     }
     gatewayScopes = scopes(gatewayScopes);
     upstreamScopes = scopes(upstreamScopes);

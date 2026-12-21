@@ -53,6 +53,8 @@ import org.springframework.web.reactive.function.client.WebClient;
       "jumper.keycard.expected-target=https://api.example.invalid/api/v1",
       "jumper.keycard.caller=urn:test:spa",
       "jumper.keycard.spa-client-id=pilot-pkce",
+      "jumper.keycard.bff-caller=urn:test:bff",
+      "jumper.keycard.bff-client-id=pilot-confidential",
       "jumper.keycard.gateway-application=urn:test:gateway",
       "jumper.keycard.client-id=gateway",
       "jumper.keycard.client-secret=test-only"
@@ -378,6 +380,44 @@ class KeycardGatewayTest {
   }
 
   @Test
+  void acceptsTheBffPairForTheSameRouteAndExchangesItsT1() throws Exception {
+    String input =
+        sign(
+            claims(ROUTE, "alice")
+                .claim("keycard_app_id", "urn:test:bff")
+                .claim("client_id", "pilot-confidential"));
+    grant(input, sign(upstream("alice")));
+    call(input)
+        .expectStatus()
+        .isOk()
+        .expectBody(String.class)
+        .value(
+            body ->
+                assertThat(body)
+                    .contains("urn:test:bff", "pilot-confidential", "\"sameSubject\":true")
+                    .doesNotContain(input));
+    server.verify(1, postRequestedFor(urlEqualTo("/oauth/2/token")));
+    assertThat(echoCalls.get()).isOne();
+  }
+
+  @Test
+  void rejectsCrossedCallerPairsAndBffWithWrongTargetBeforeExchange() throws Exception {
+    for (var invalid :
+        List.of(
+            claims(ROUTE, "alice").claim("keycard_app_id", "urn:test:bff"),
+            claims(ROUTE, "alice").claim("client_id", "pilot-confidential"),
+            claims(ROUTE, "alice").claim("keycard_app_id", "urn:test:bff").claim("client_id", null),
+            claims(ROUTE, "alice")
+                .claim("keycard_app_id", "urn:test:bff")
+                .claim("client_id", "pilot-confidential")
+                .claim("target", List.of(API + "-other")))) {
+      call(sign(invalid)).expectStatus().isForbidden();
+    }
+    server.verify(0, postRequestedFor(anyUrl()));
+    assertThat(echoCalls.get()).isZero();
+  }
+
+  @Test
   void rejectsInvalidIdentityAndRouteOnEveryRequest() throws Exception {
     browser.get().uri("/echo/v1").exchange().expectStatus().isUnauthorized();
     call("not-a-jwt").expectStatus().isUnauthorized();
@@ -500,6 +540,8 @@ class KeycardGatewayTest {
             URI.create(API),
             "urn:test:spa",
             "pilot-pkce",
+            null,
+            null,
             Set.of("echo:call"),
             Set.of("api:read"),
             "urn:test:gateway");
@@ -513,6 +555,21 @@ class KeycardGatewayTest {
                     "gateway",
                     "test-only"))
             .build();
+    String unconfiguredBff =
+        sign(
+            claims(ROUTE, "alice")
+                .claim("scope", "echo:call")
+                .claim("keycard_app_id", "urn:test:bff")
+                .claim("client_id", "pilot-confidential"));
+    scoped
+        .get()
+        .uri("/echo/v1")
+        .header("Authorization", "Bearer " + unconfiguredBff)
+        .exchange()
+        .expectStatus()
+        .isForbidden()
+        .expectHeader()
+        .valueEquals("X-Keycard-Failure", "T1:caller_app_mismatch");
     scoped
         .get()
         .uri("/echo/v1")
@@ -561,6 +618,33 @@ class KeycardGatewayTest {
   }
 
   @Test
+  void bffRequiresTwoDistinctIdentifiers() {
+    for (String[] pair :
+        List.of(
+            new String[] {"urn:test:bff", null},
+            new String[] {null, "pilot-confidential"},
+            new String[] {"urn:test:spa", "pilot-confidential"},
+            new String[] {"urn:test:bff", "pilot-pkce"})) {
+      assertThatThrownBy(
+              () ->
+                  new KeycardProperties(
+                      URI.create(ISSUER),
+                      URI.create(ISSUER + "/keys"),
+                      URI.create(ROUTE),
+                      URI.create(API),
+                      "urn:test:spa",
+                      "pilot-pkce",
+                      pair[0],
+                      pair[1],
+                      null,
+                      null,
+                      "urn:test:gateway"))
+          .isInstanceOf(IllegalArgumentException.class)
+          .hasMessageContaining("BFF");
+    }
+  }
+
+  @Test
   void onlyTheConfiguredOperationIsExposed() {
     for (String path :
         List.of("/proxy/echo/v1", "/echo/v10", "/echo/v1/extra", "/echo/v1?other=true")) {
@@ -576,6 +660,8 @@ class KeycardGatewayTest {
                     URI.create(API),
                     "urn:test:spa",
                     "pilot-pkce",
+                    null,
+                    null,
                     null,
                     null,
                     "urn:test:gateway"))
