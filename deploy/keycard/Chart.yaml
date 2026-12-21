@@ -1,0 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Deutsche Telekom AG
+# SPDX-License-Identifier: Apache-2.0
+apiVersion: v2
+name: keycard-gateway
+description: Single-operation Keycard pilot with Kong and Jumper
+version: 0.1.0

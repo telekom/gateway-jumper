@@ -14,19 +14,23 @@ import jumper.model.config.JumperConfig.ConfiguredClaim;
 import jumper.model.config.KeyInfo;
 import jumper.util.OauthTokenUtil;
 import jumper.util.RsaUtils;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
 @Service
 @Slf4j
-@RequiredArgsConstructor
 public class TokenGeneratorService {
 
   private final KeyInfoService keyInfoService;
+
+  // The Keycard-only gateway never mints local tokens or mounts a signing key.
+  public TokenGeneratorService(@Lazy KeyInfoService keyInfoService) {
+    this.keyInfoService = keyInfoService;
+  }
 
   private String fromRealm(Claims claims, String issuer, Date expiration, Date issuedAt) {
     log.debug("GatewayToken or OneToken: Loading keyInfo");
