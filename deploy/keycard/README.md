@@ -53,6 +53,37 @@ Other upstream HTTP errors keep their status without the error body. A valid T1 
 does not guarantee a downstream grant. Verify `keycard_app_id` on the live exchanged
 token corresponds to the gateway application before declaring the pilot successful.
 
+## Trace a failed SPA call
+
+Open **Gateway calls** in the SPA and copy `X-Keycard-Request-Id` from the response
+headers. Kong exposes that header to the SPA. Search the gateway and Echo JSON logs by
+`request_id`. Jumper assigns a new ID per GET (including a retry), ignores browser-supplied
+IDs, and sends its ID to Echo. The ID is local to these services; use timestamps to compare
+with Keycard Activity. Preflight, ingress failures and unmatched routes may never reach the
+handler. For those, start with Kong and the ingress logs.
+
+Each matched request produces a result at INFO (success), WARN (4xx or cancellation) or
+ERROR (5xx). Check `role`, `stage`, `reason`, `status` and cumulative `elapsed_ms`.
+`peer_status` is the HTTP status from a dependency when available, not necessarily the
+status returned to the browser. `exception_type` names the exception class when available.
+Set `LOGGING_LEVEL_JUMPER_KEYCARD=DEBUG` on the pilot containers for successful stage
+transitions. The diagnostic events use fixed reason codes, not exception messages,
+stack traces, HTTP bodies, tokens, credentials or user claims.
+
+| Stage | Examples | Check |
+| --- | --- | --- |
+| `T1` | `missing_bearer`, `jwt_verification_failed`, `audience_mismatch`, `spa_client_mismatch`, `target_mismatch` | SPA authorization, issuer keys, route audience, client configuration and consent |
+| `EXCHANGE` | `invalid_grant`, `invalid_target`, `invalid_scope`, `exchange_rejected`, `gateway_auth_rejected`, `exchange_rate_limited`, `invalid_issued_token_type` | Inspect the peer status, Keycard Activity, gateway Secret and exchange response contract |
+| `T2` | `subject_mismatch`, `gateway_app_mismatch`, `upstream_scope_missing` | Verify the exchanged token represents the original user and expected gateway for Echo |
+| `UPSTREAM` | `upstream_http_error`, `upstream_redirect`, `invalid_echo_result` | Compare Echo's log for the same ID and the configured upstream endpoint |
+| `ECHO` | `audience_mismatch`, `not_user`, `gateway_app_mismatch` | Echo's own verification of the delegated credential |
+
+For exchange 400/403 responses, only recognized OAuth error codes are logged. Unknown
+codes and unreadable bodies become `exchange_rejected`. Provider descriptions are omitted.
+`timeout`, `dns_failed`, `connect_failed` and `tls_failed` identify transport problems at
+the reported stage. `jwt_claim_validation_failed` covers the decoder's issuer and time
+checks; the decoder can reject a token before the application's individual checks run.
+
 ## Deployment
 
 Run `./mvnw clean test -Dtest=KeycardGatewayTest` on Java 25. The test uses ephemeral

@@ -19,6 +19,7 @@ services:
               origins: [{{ .Values.spaOrigin | quote }}]
               methods: [GET, OPTIONS]
               headers: [Authorization]
+              exposed_headers: [X-Keycard-Request-Id]
               credentials: false
               preflight_continue: false
 {{- end -}}

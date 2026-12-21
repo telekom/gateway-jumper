@@ -7,9 +7,9 @@ package jumper.keycard;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.concurrent.TimeoutException;
+import jumper.keycard.KeycardRequestLog.Failure;
+import jumper.keycard.KeycardRequestLog.Stage;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.ReactiveJwtDecoder;
@@ -47,7 +47,8 @@ final class KeycardExchange {
             StandardCharsets.US_ASCII);
   }
 
-  Mono<ServerResponse> forward(Jwt t1) {
+  Mono<ServerResponse> forward(Jwt t1, KeycardRequestLog audit) {
+    audit.enter(Stage.EXCHANGE);
     var form =
         BodyInserters.fromFormData("grant_type", TOKEN_EXCHANGE)
             .with("subject_token_type", ACCESS_TOKEN)
@@ -61,64 +62,100 @@ final class KeycardExchange {
         .uri(config.issuer().resolve("/oauth/2/token"))
         .headers(h -> h.setBasicAuth(basicAuth))
         .body(form)
-        .exchangeToMono(this::readGrant)
-        .filter(TokenResponse::valid)
-        .flatMap(response -> decoder.decode(response.access_token()))
-        .filter(
-            t2 ->
-                KeycardGateway.validUser(t2, config.expectedTarget())
-                    && t1.getSubject().equals(t2.getSubject())
-                    && KeycardGateway.allowedUpstream(config, t2))
-        .switchIfEmpty(Mono.error(new IllegalStateException("Invalid upstream grant")))
-        .flatMap(this::callEcho)
-        .timeout(Duration.ofSeconds(15))
-        .onErrorResume(
-            GrantDenied.class, ignored -> ServerResponse.status(HttpStatus.FORBIDDEN).build())
-        .onErrorResume(
-            TimeoutException.class,
-            ignored -> ServerResponse.status(HttpStatus.GATEWAY_TIMEOUT).build())
-        // Never propagate a token endpoint error body or a decoder exception to the caller.
-        .onErrorResume(ignored -> ServerResponse.status(HttpStatus.BAD_GATEWAY).build());
+        .exchangeToMono(response -> readGrant(response, audit))
+        .switchIfEmpty(Mono.error(new Failure(502, "empty_exchange_response")))
+        .flatMap(
+            response -> {
+              response.validate();
+              audit.enter(Stage.T2);
+              return decoder.decode(response.access_token());
+            })
+        .switchIfEmpty(Mono.error(new Failure(502, "empty_token")))
+        .flatMap(
+            t2 -> {
+              KeycardGateway.requireUser(t2, config.expectedTarget(), 502);
+              if (!t1.getSubject().equals(t2.getSubject()))
+                throw new Failure(502, "subject_mismatch");
+              KeycardGateway.requireUpstream(config, t2, 502);
+              audit.enter(Stage.UPSTREAM);
+              return callEcho(t2, audit);
+            })
+        .timeout(Duration.ofSeconds(15));
   }
 
-  private Mono<TokenResponse> readGrant(ClientResponse response) {
+  private Mono<TokenResponse> readGrant(ClientResponse response, KeycardRequestLog audit) {
+    audit.received(response.statusCode().value());
     return switch (response.statusCode().value()) {
       case 200 -> response.bodyToMono(TokenResponse.class);
-      case 400, 403 -> Mono.error(new GrantDenied());
-      default -> Mono.error(new IllegalStateException("Exchange unavailable"));
+      case 400, 403 ->
+          response
+              .bodyToMono(OAuthError.class)
+              .map(OAuthError::reason)
+              .onErrorReturn("exchange_rejected")
+              .defaultIfEmpty("exchange_rejected")
+              .flatMap(reason -> Mono.error(new Failure(403, reason)));
+      case 401 -> Mono.error(new Failure(502, "gateway_auth_rejected"));
+      case 429 -> Mono.error(new Failure(502, "exchange_rate_limited"));
+      default -> Mono.error(new Failure(502, "exchange_http_error"));
     };
   }
 
-  private Mono<ServerResponse> callEcho(Jwt t2) {
+  private Mono<ServerResponse> callEcho(Jwt t2, KeycardRequestLog audit) {
     // A new request carries only the upstream bearer. Never copy browser or routing headers.
     return client
         .get()
         .uri(config.expectedTarget())
+        .header(KeycardRequestLog.HEADER, audit.id())
         .headers(h -> h.setBearerAuth(t2.getTokenValue()))
         .exchangeToMono(
             response -> {
               var status = response.statusCode();
-              if (status.is3xxRedirection())
-                return ServerResponse.status(HttpStatus.BAD_GATEWAY).build();
+              audit.received(status.value());
+              if (status.is3xxRedirection()) return audit.reject(502, "upstream_redirect");
+              if (!status.is2xxSuccessful())
+                return audit.reject(status.value(), "upstream_http_error");
               var result =
                   ServerResponse.status(status).header(HttpHeaders.CACHE_CONTROL, "no-store");
-              if (!status.is2xxSuccessful()) return result.build();
               // Return only the Echo contract, never arbitrary headers or a reflected Authorization
               // value.
               return response
                   .bodyToMono(EchoResult.class)
                   .filter(echo -> echo.validFor(config))
-                  .switchIfEmpty(Mono.error(new IllegalStateException("Unexpected Echo response")))
+                  .switchIfEmpty(Mono.error(new Failure(502, "invalid_echo_result")))
                   .flatMap(echo -> result.contentType(MediaType.APPLICATION_JSON).bodyValue(echo));
             });
   }
 
+  private record OAuthError(String error) {
+    String reason() {
+      // The server can return arbitrary text, even in the error field.
+      return switch (error) {
+        case "invalid_grant" -> "invalid_grant";
+        case "invalid_target" -> "invalid_target";
+        case "invalid_scope" -> "invalid_scope";
+        case "invalid_client" -> "invalid_client";
+        case "invalid_request" -> "invalid_request";
+        case "access_denied" -> "access_denied";
+        case "unauthorized_client" -> "unauthorized_client";
+        case "unsupported_grant_type" -> "unsupported_grant_type";
+        case "consent_required" -> "consent_required";
+        case null, default -> "exchange_rejected";
+      };
+    }
+
+    @Override
+    public String toString() {
+      return "OAuthError[redacted]";
+    }
+  }
+
   private record TokenResponse(String access_token, String token_type, String issued_token_type) {
-    boolean valid() {
-      return "Bearer".equalsIgnoreCase(token_type)
-          && ACCESS_TOKEN.equals(issued_token_type)
-          && access_token != null
-          && !access_token.isBlank();
+    void validate() {
+      if (!"Bearer".equalsIgnoreCase(token_type)) throw new Failure(502, "invalid_token_type");
+      if (!ACCESS_TOKEN.equals(issued_token_type))
+        throw new Failure(502, "invalid_issued_token_type");
+      if (access_token == null || access_token.isBlank())
+        throw new Failure(502, "missing_access_token");
     }
 
     @Override
@@ -126,6 +163,4 @@ final class KeycardExchange {
       return "TokenResponse[redacted]";
     }
   }
-
-  private static final class GrantDenied extends RuntimeException {}
 }

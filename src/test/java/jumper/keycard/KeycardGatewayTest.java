@@ -9,6 +9,9 @@ import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.options
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.nimbusds.jose.JOSEObjectType;
 import com.nimbusds.jose.JWSAlgorithm;
@@ -22,11 +25,15 @@ import java.net.URI;
 import java.time.Instant;
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webtestclient.autoconfigure.AutoConfigureWebTestClient;
@@ -67,6 +74,8 @@ class KeycardGatewayTest {
   private static final AtomicInteger echoCalls = new AtomicInteger();
   @Autowired WebTestClient browser;
   @TestBean WebClient keycardWebClient;
+  private final Logger logger = (Logger) LoggerFactory.getLogger(KeycardRequestLog.class);
+  private final ListAppender<ILoggingEvent> logs = new ListAppender<>();
 
   static WebClient keycardWebClient() throws Exception {
     server.start();
@@ -121,10 +130,29 @@ class KeycardGatewayTest {
 
   @BeforeEach
   void reset() {
+    logs.start();
+    logger.addAppender(logs);
     echoCalls.set(0);
     server.resetAll();
     server.stubFor(
         get("/keys").willReturn(okJson("{\"keys\":[" + key.toPublicJWK().toJSONString() + "]}")));
+  }
+
+  @AfterEach
+  void removeLogCapture() {
+    logger.detachAppender(logs);
+    logs.stop();
+  }
+
+  private List<Map<String, Object>> events(String requestId) {
+    return logs.list.stream()
+        .filter(event -> event.getLevel().isGreaterOrEqual(ch.qos.logback.classic.Level.INFO))
+        .map(
+            event ->
+                event.getKeyValuePairs().stream()
+                    .collect(Collectors.toMap(kv -> kv.key, kv -> kv.value)))
+        .filter(fields -> requestId.equals(fields.get("request_id")))
+        .toList();
   }
 
   @AfterAll
@@ -214,6 +242,135 @@ class KeycardGatewayTest {
     invalidUpstream.expectStatus().isEqualTo(502);
     server.verify(1, postRequestedFor(urlEqualTo("/oauth/2/token")));
     assertThat(echoCalls.get()).isZero();
+  }
+
+  @Test
+  void gatewayAndEchoShareOneGeneratedRequestId() throws Exception {
+    String input = sign(claims(ROUTE, "private-pilot"));
+    String output = sign(upstream("private-pilot"));
+    grant(input, output);
+    String supplied = "0f4b445e-6bb0-4179-a7ef-458c27649176";
+    var result =
+        browser
+            .get()
+            .uri("/echo/v1")
+            .header("X-Keycard-Request-Id", supplied)
+            .headers(h -> h.setBearerAuth(input))
+            .exchange()
+            .expectStatus()
+            .isOk()
+            .returnResult(String.class);
+    String id = result.getResponseHeaders().getFirst("X-Keycard-Request-Id");
+    assertThat(id).isNotBlank().isNotEqualTo(supplied);
+    var trace = events(id);
+    assertThat(trace).hasSize(2);
+    assertThat(trace.get(0))
+        .containsEntry("role", "ECHO")
+        .containsEntry("stage", "ECHO")
+        .containsEntry("status", 200);
+    assertThat(trace.get(1))
+        .containsEntry("role", "GATEWAY")
+        .containsEntry("stage", "UPSTREAM")
+        .containsEntry("peer_status", 200)
+        .containsEntry("reason", "success")
+        .containsKey("elapsed_ms");
+    assertNoSensitiveLogs(input, output, "private-pilot", supplied);
+  }
+
+  private void assertNoSensitiveLogs(String... forbidden) {
+    assertThat(logs.list)
+        .isNotEmpty()
+        .allSatisfy(
+            event -> {
+              assertThat(event.getThrowableProxy()).isNull();
+              assertThat(event.getFormattedMessage() + event.getKeyValuePairs())
+                  .doesNotContain(forbidden)
+                  .doesNotContain("test-only", "Bearer ", "Basic ", "Z2F0ZXdheTp0ZXN0LW9ubHk=");
+            });
+  }
+
+  @Test
+  void distinguishesT1ExchangeAndT2ErrorsWithoutLoggingData() throws Exception {
+    String input = sign(claims(ROUTE, "private-pilot"));
+    String output = sign(upstream("different-pilot"));
+    String wrongTarget =
+        sign(claims(ROUTE, "private-pilot").claim("target", List.of("sensitive-target")));
+    var first = call(wrongTarget).expectStatus().isForbidden().returnResult(String.class);
+    String firstId = first.getResponseHeaders().getFirst(KeycardRequestLog.HEADER);
+    assertThat(events(firstId))
+        .singleElement()
+        .satisfies(
+            event ->
+                assertThat(event)
+                    .containsEntry("stage", "T1")
+                    .containsEntry("reason", "target_mismatch")
+                    .containsEntry("status", 403));
+    server.stubFor(
+        post("/oauth/2/token").willReturn(aResponse().withStatus(401).withBody("sensitive-body")));
+    var second = call(input).expectStatus().isEqualTo(502).returnResult(String.class);
+    String secondId = second.getResponseHeaders().getFirst(KeycardRequestLog.HEADER);
+    assertThat(secondId).isNotEqualTo(firstId);
+    assertThat(events(secondId))
+        .singleElement()
+        .satisfies(
+            event ->
+                assertThat(event)
+                    .containsEntry("stage", "EXCHANGE")
+                    .containsEntry("reason", "gateway_auth_rejected")
+                    .containsEntry("peer_status", 401)
+                    .containsEntry("status", 502));
+    grant(input, output);
+    var third = call(input).expectStatus().isEqualTo(502).returnResult(String.class);
+    assertThat(events(third.getResponseHeaders().getFirst(KeycardRequestLog.HEADER)))
+        .singleElement()
+        .satisfies(
+            event ->
+                assertThat(event)
+                    .containsEntry("stage", "T2")
+                    .containsEntry("reason", "subject_mismatch"));
+    server.stubFor(post("/oauth/2/token").willReturn(okJson("{bad-json-sensitive-body")));
+    call(input).expectStatus().isEqualTo(502).expectBody().isEmpty();
+    assertThat(logs.list)
+        .anyMatch(event -> event.getFormattedMessage().contains("response_decode_failed"));
+    assertNoSensitiveLogs(
+        input,
+        output,
+        wrongTarget,
+        "private-pilot",
+        "different-pilot",
+        "sensitive-body",
+        "sensitive-target");
+  }
+
+  @Test
+  void onlyKnownOAuthCodesEnterLogs() throws Exception {
+    String input = sign(claims(ROUTE, "private-pilot"));
+    for (String code : List.of("invalid_target", "sensitive-value")) {
+      server.stubFor(
+          post("/oauth/2/token")
+              .willReturn(
+                  aResponse()
+                      .withStatus(400)
+                      .withHeader("Content-Type", "application/json")
+                      .withBody(
+                          """
+                          {"error":"%s","error_description":"private-description"}
+                          """
+                              .formatted(code))));
+      var result = call(input).expectStatus().isForbidden().expectBody().isEmpty();
+      var id = result.getResponseHeaders().getFirst(KeycardRequestLog.HEADER);
+      assertThat(events(id))
+          .singleElement()
+          .satisfies(
+              event ->
+                  assertThat(event)
+                      .containsEntry("stage", "EXCHANGE")
+                      .containsEntry("peer_status", 400)
+                      .containsEntry(
+                          "reason",
+                          code.equals("invalid_target") ? "invalid_target" : "exchange_rejected"));
+    }
+    assertNoSensitiveLogs(input, "private-pilot", "sensitive-value", "private-description");
   }
 
   @Test

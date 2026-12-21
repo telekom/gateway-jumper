@@ -5,7 +5,7 @@
 package jumper.keycard;
 
 import java.util.List;
-import java.util.function.Function;
+import java.util.function.BiFunction;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -76,13 +76,13 @@ class KeycardConfiguration {
   @Bean
   @ConditionalOnProperty(name = "jumper.keycard.role", havingValue = "echo")
   RouterFunction<ServerResponse> echoRoute(KeycardProperties config, ReactiveJwtDecoder decoder) {
-    return route(config, decoder, KeycardGateway::echo);
+    return route(config, decoder, (token, requestLog) -> KeycardGateway.echo(token));
   }
 
   private RouterFunction<ServerResponse> route(
       KeycardProperties config,
       ReactiveJwtDecoder decoder,
-      Function<Jwt, Mono<ServerResponse>> handler) {
+      BiFunction<Jwt, KeycardRequestLog, Mono<ServerResponse>> handler) {
     var gateway = new KeycardGateway(config, decoder, handler);
     var resource =
         config.role() == KeycardProperties.Role.ECHO ? config.expectedTarget() : config.audience();
