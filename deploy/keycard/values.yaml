@@ -3,6 +3,9 @@
 jumperImage: ""
 kongImage: kong@sha256:76c14b93e989f7f4418039f7f9789ca32564016211c86ac1a18022f4788e7b9c
 pullSecret: artifactory-pull
+oauthSecret: keycard-jumper
+gatewayApplication: ""
+deployEcho: false
 ingressClass: keycard-internal
 spaOrigin: ""
 issuer: ""
@@ -12,3 +15,4 @@ audience: ""
 expectedTarget: ""
 spaClientId: ""
 gatewayScopes: []
+upstreamScopes: []

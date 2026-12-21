@@ -1,8 +1,12 @@
-{{- /* SPDX-FileCopyrightText: 2026 Deutsche Telekom AG */ -}}
-{{- /* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{- /*
+SPDX-FileCopyrightText: 2026 Deutsche Telekom AG
+SPDX-License-Identifier: Apache-2.0
+*/ -}}
 {{- $name := .Release.Name -}}
 {{- $v := .Values -}}
 {{- if not (regexMatch `^https://[a-z0-9.-]+(/[a-zA-Z0-9_-]+)+$` $v.audience) }}{{ fail "audience must be the exact HTTPS gateway route" }}{{ end -}}
+{{- if not (regexMatch `^https://[a-z0-9.-]+(/[a-zA-Z0-9_-]+)+$` $v.expectedTarget) }}{{ fail "expectedTarget must be the exact HTTPS upstream resource" }}{{ end -}}
+{{- if eq $v.audience $v.expectedTarget }}{{ fail "gateway and upstream resources must differ" }}{{ end -}}
 {{- if not (regexMatch `^https://[a-z0-9.-]+$` $v.spaOrigin) }}{{ fail "spaOrigin must be the HTTPS origin without a trailing slash" }}{{ end -}}
 {{- range $image := list $v.jumperImage $v.kongImage }}
 {{- if not (regexMatch `^.+@sha256:[a-f0-9]{64}$` $image) }}{{ fail "pin both images by digest" }}{{ end }}
@@ -67,19 +71,19 @@ spec:
             allowPrivilegeEscalation: false
             capabilities: {drop: [ALL]}
           env:
-            - {name: SPRING_PROFILES_ACTIVE, value: "zipkin,keycard"}
-            - {name: MANAGEMENT_TRACING_EXPORT_ZIPKIN_ENABLED, value: "false"}
+            {{- include "keycard.commonEnv" . | nindent 12 }}
+            - {name: JUMPER_KEYCARD_ROLE, value: gateway}
             - {name: SERVER_ADDRESS, value: "127.0.0.1"}
             - {name: MANAGEMENT_SERVER_ADDRESS, value: "0.0.0.0"}
-            - {name: JUMPER_MANAGEMENT_PORT, value: "8081"}
-            - {name: JUMPER_SSL_CERTIFICATEVALIDATIONMODE, value: strict}
-            - {name: JUMPER_KEYCARD_ISSUER, value: {{ required "issuer required" $v.issuer | quote }}}
-            - {name: JUMPER_KEYCARD_JWKS, value: {{ required "jwks required" $v.jwks | quote }}}
             - {name: JUMPER_KEYCARD_CALLER, value: {{ required "caller required" $v.caller | quote }}}
-            - {name: JUMPER_KEYCARD_AUDIENCE, value: {{ $v.audience | quote }}}
-            - {name: JUMPER_KEYCARD_EXPECTEDTARGET, value: {{ required "expectedTarget required" $v.expectedTarget | quote }}}
             - {name: JUMPER_KEYCARD_SPACLIENTID, value: {{ required "spaClientId required" $v.spaClientId | quote }}}
             - {name: JUMPER_KEYCARD_GATEWAYSCOPES, value: {{ join "," $v.gatewayScopes | quote }}}
+            - name: JUMPER_KEYCARD_CLIENTID
+              valueFrom:
+                secretKeyRef: {name: {{ required "oauthSecret required" $v.oauthSecret | quote }}, key: client_id}
+            - name: JUMPER_KEYCARD_CLIENTSECRET
+              valueFrom:
+                secretKeyRef: {name: {{ $v.oauthSecret | quote }}, key: client_secret}
           readinessProbe:
             httpGet: {path: /actuator/health/readiness, port: 8081}
           resources:

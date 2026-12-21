@@ -175,8 +175,9 @@ docker build --platform linux/amd64 -t jumper -f Dockerfile.multi-stage .
 
 ## Configuration
 
-For the isolated SPA pilot, see the [Keycard inbound validation probe](deploy/keycard/README.md).
-The `keycard` Spring profile validates a user token on one GET and responds locally.
+For the isolated SPA pilot, see [Keycard delegated Echo](deploy/keycard/README.md).
+The `keycard` profile validates an incoming user token, exchanges it for an upstream
+token and calls a separate Echo service that verifies the delegated identity.
 
 Jumper is typically deployed as part of the Gateway Helm chart, which provides all necessary configuration parameters and sensible defaults.
 

@@ -8,7 +8,7 @@ import java.net.URI;
 import java.util.Set;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
-/** One fixed operation per pilot deployment. No endpoint or scope comes from request headers. */
+/** One fixed operation per deployment. Resource URLs never come from request headers. */
 @ConfigurationProperties("jumper.keycard")
 public record KeycardProperties(
     URI issuer,
@@ -17,7 +17,15 @@ public record KeycardProperties(
     URI expectedTarget,
     String caller,
     String spaClientId,
-    Set<String> gatewayScopes) {
+    Set<String> gatewayScopes,
+    Set<String> upstreamScopes,
+    String gatewayApplication,
+    Role role) {
+
+  public enum Role {
+    GATEWAY,
+    ECHO
+  }
 
   public KeycardProperties {
     requireHttps(issuer);
@@ -31,14 +39,21 @@ public record KeycardProperties(
           "Configure the issuer origin and its own HTTPS JWKS endpoint");
     }
     if (audience.equals(expectedTarget)
-        || !audience.getRawPath().matches("/[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*")) {
-      throw new IllegalArgumentException("Expected a distinct gateway resource with a fixed path");
+        || !audience.getRawPath().matches("/[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*")
+        || !expectedTarget.getRawPath().matches("/[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*")) {
+      throw new IllegalArgumentException(
+          "Expected distinct gateway and upstream resources with fixed paths");
     }
-    if (caller == null || caller.isBlank() || spaClientId == null || spaClientId.isBlank()) {
+    if (role == null || gatewayApplication == null || gatewayApplication.isBlank()) {
+      throw new IllegalArgumentException("Missing Keycard role or gateway application identifier");
+    }
+    if (role == Role.GATEWAY
+        && (caller == null || caller.isBlank() || spaClientId == null || spaClientId.isBlank())) {
       throw new IllegalArgumentException(
           "Both SPA application identifier and OAuth client ID are required");
     }
     gatewayScopes = scopes(gatewayScopes);
+    upstreamScopes = scopes(upstreamScopes);
   }
 
   private static void requireHttps(URI value) {

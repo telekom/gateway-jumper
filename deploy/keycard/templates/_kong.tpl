@@ -1,5 +1,7 @@
-{{- /* SPDX-FileCopyrightText: 2026 Deutsche Telekom AG */ -}}
-{{- /* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{- /*
+SPDX-FileCopyrightText: 2026 Deutsche Telekom AG
+SPDX-License-Identifier: Apache-2.0
+*/ -}}
 {{- define "keycard.kong" -}}
 _format_version: "3.0"
 services:
