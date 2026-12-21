@@ -326,6 +326,8 @@ class KeycardGatewayTest {
                           """
                               .formatted(code))));
       var result = call(input).expectStatus().isForbidden().expectBody().isEmpty();
+      assertThat(result.getResponseHeaders().getFirst("X-Keycard-Failure"))
+          .isEqualTo("EXCHANGE:exchange_failed");
       var id = result.getResponseHeaders().getFirst(KeycardRequestLog.HEADER);
       assertThat(events(id))
           .singleElement()
@@ -435,16 +437,38 @@ class KeycardGatewayTest {
   }
 
   private void stubEcho(String output, boolean scoped) {
+    stubEvidence(
+        output, scoped, "{{request.headers.X-Keycard-Request-Id}}", EchoResult.fingerprint(output));
+  }
+
+  private void stubEvidence(String output, boolean scoped, String id, String digest) {
     server.stubFor(
         get("/api/v1")
             .withHeader("Authorization", equalTo("Bearer " + output))
             .willReturn(
                 okJson(
-                    """
-                    {"audience":"https://api.example.invalid/api/v1","validated":true,
-                     "checked":["signature","alg","typ","iss","exp","aud","sub_profile","sub","keycard_app_id"%s]}
-                    """
-                        .formatted(scoped ? ",\"scope\"" : ""))));
+                        """
+                        {"audience":"https://api.example.invalid/api/v1","validated":true,"requestId":"%s","tokenSha256":"%s",
+                         "checked":["signature","alg","typ","iss","exp","aud","sub_profile","sub","keycard_app_id"%s]}
+                        """
+                            .formatted(id, digest, scoped ? ",\"scope\"" : ""))
+                    .withTransformers("response-template")));
+  }
+
+  @Test
+  void rejectsEvidenceForAnotherRequestOrToken() throws Exception {
+    // arrange
+    String t1 = sign(claims(ROUTE, "alice"));
+    String t2 = sign(upstream("alice"));
+    grant(t1, t2);
+    // act
+    stubEvidence(t2, false, "different-request", EchoResult.fingerprint(t2));
+    var wrongRequest = call(t1);
+    stubEvidence(t2, false, "{{request.headers.X-Keycard-Request-Id}}", EchoResult.fingerprint(t1));
+    var wrongToken = call(t1);
+    // assert
+    wrongRequest.expectStatus().isEqualTo(502).expectBody().isEmpty();
+    wrongToken.expectStatus().isEqualTo(502).expectBody().isEmpty();
   }
 
   @Test

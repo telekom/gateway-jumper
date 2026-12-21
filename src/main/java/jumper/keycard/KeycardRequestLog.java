@@ -77,7 +77,8 @@ final class KeycardRequestLog {
     var response = ServerResponse.status(status).header(HttpHeaders.CACHE_CONTROL, "no-store");
     if (status == 401 && stage != Stage.UPSTREAM)
       response.header(HttpHeaders.WWW_AUTHENTICATE, "Bearer");
-    return response.header("X-Keycard-Failure", stage.name() + ":" + reason).build();
+    String publicReason = stage == Stage.EXCHANGE ? "exchange_failed" : reason;
+    return response.header("X-Keycard-Failure", stage.name() + ":" + publicReason).build();
   }
 
   Mono<ServerResponse> failed(Throwable error) {

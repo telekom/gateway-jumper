@@ -120,7 +120,7 @@ final class KeycardExchange {
               // value.
               return response
                   .bodyToMono(EchoResult.class)
-                  .filter(echo -> echo.validFor(config, t2.getNotBefore() != null))
+                  .filter(echo -> echo.validFor(config, t2, audit.id()))
                   .switchIfEmpty(Mono.error(new Failure(502, "invalid_echo_result")))
                   .flatMap(
                       echo ->

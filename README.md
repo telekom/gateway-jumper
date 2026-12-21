@@ -175,7 +175,7 @@ docker build --platform linux/amd64 -t jumper -f Dockerfile.multi-stage .
 
 ## Configuration
 
-For the isolated SPA pilot, see [Keycard delegated Echo](deploy/keycard/README.md).
+For the isolated SPA pilot, see [Keycard delegated Echo](docs/keycard.md).
 The `keycard` profile validates an incoming user token, exchanges it for an upstream
 token and calls a separate Echo service that verifies the delegated identity.
 
