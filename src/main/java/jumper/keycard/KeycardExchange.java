@@ -78,7 +78,7 @@ final class KeycardExchange {
                 throw new Failure(502, "subject_mismatch");
               KeycardGateway.requireUpstream(config, t2, 502);
               audit.enter(Stage.UPSTREAM);
-              return callEcho(t2, audit);
+              return callEcho(t1, t2, audit);
             })
         .timeout(Duration.ofSeconds(15));
   }
@@ -100,7 +100,7 @@ final class KeycardExchange {
     };
   }
 
-  private Mono<ServerResponse> callEcho(Jwt t2, KeycardRequestLog audit) {
+  private Mono<ServerResponse> callEcho(Jwt t1, Jwt t2, KeycardRequestLog audit) {
     // A new request carries only the upstream bearer. Never copy browser or routing headers.
     return client
         .get()
@@ -120,9 +120,13 @@ final class KeycardExchange {
               // value.
               return response
                   .bodyToMono(EchoResult.class)
-                  .filter(echo -> echo.validFor(config))
+                  .filter(echo -> echo.validFor(config, t2.getNotBefore() != null))
                   .switchIfEmpty(Mono.error(new Failure(502, "invalid_echo_result")))
-                  .flatMap(echo -> result.contentType(MediaType.APPLICATION_JSON).bodyValue(echo));
+                  .flatMap(
+                      echo ->
+                          result
+                              .contentType(MediaType.APPLICATION_JSON)
+                              .bodyValue(ValidationReport.success(config, t1, t2, echo)));
             });
   }
 

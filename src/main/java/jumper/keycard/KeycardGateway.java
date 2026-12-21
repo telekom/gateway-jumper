@@ -11,24 +11,20 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.BiFunction;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.MediaType;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.ReactiveJwtDecoder;
 import org.springframework.web.reactive.function.server.ServerRequest;
 import org.springframework.web.reactive.function.server.ServerResponse;
 import reactor.core.publisher.Mono;
 
-/** Validates the incoming user token independently in each process. */
+/** Validate the route token before requesting a delegated credential. */
 record KeycardGateway(
-    KeycardProperties config,
-    ReactiveJwtDecoder decoder,
-    BiFunction<Jwt, KeycardRequestLog, Mono<ServerResponse>> authorized) {
+    KeycardProperties config, ReactiveJwtDecoder decoder, KeycardExchange exchange) {
   Mono<ServerResponse> handle(ServerRequest request) {
     return Mono.defer(
         () -> {
-          var audit = new KeycardRequestLog(request, config.role());
+          var audit = new KeycardRequestLog(request);
           return Mono.defer(() -> authenticate(request, audit))
               .onErrorResume(audit::failed)
               .doOnNext(audit::completed)
@@ -63,20 +59,15 @@ record KeycardGateway(
 
   private Mono<ServerResponse> authorize(Jwt token, KeycardRequestLog audit) {
     Map<String, Object> claims = token.getClaims();
-    if (config.role() == KeycardProperties.Role.ECHO) {
-      requireUser(token, config.expectedTarget(), 401);
-      requireUpstream(config, token, 403);
-    } else {
-      requireUser(token, config.audience(), 401);
-      if (!config.caller().equals(claims.get("keycard_app_id")))
-        return audit.reject(403, "spa_app_mismatch");
-      if (!config.spaClientId().equals(claims.get("client_id")))
-        return audit.reject(403, "spa_client_mismatch");
-      if (!hasTarget(claims.get("target"))) return audit.reject(403, "target_mismatch");
-      if (!hasScopes(token, config.gatewayScopes()))
-        return audit.reject(403, "gateway_scope_missing");
-    }
-    return authorized.apply(token, audit);
+    requireUser(token, config.audience(), 401);
+    if (!config.caller().equals(claims.get("keycard_app_id")))
+      return audit.reject(403, "spa_app_mismatch");
+    if (!config.spaClientId().equals(claims.get("client_id")))
+      return audit.reject(403, "spa_client_mismatch");
+    if (!hasTarget(claims.get("target"))) return audit.reject(403, "target_mismatch");
+    if (!hasScopes(token, config.gatewayScopes()))
+      return audit.reject(403, "gateway_scope_missing");
+    return exchange.forward(token, audit);
   }
 
   static void requireUpstream(KeycardProperties config, Jwt token, int status) {
@@ -84,13 +75,6 @@ record KeycardGateway(
       throw new KeycardRequestLog.Failure(status, "gateway_app_mismatch");
     if (!hasScopes(token, config.upstreamScopes()))
       throw new KeycardRequestLog.Failure(status, "upstream_scope_missing");
-  }
-
-  static Mono<ServerResponse> echo(Jwt token) {
-    return ServerResponse.ok()
-        .contentType(MediaType.APPLICATION_JSON)
-        .header(HttpHeaders.CACHE_CONTROL, "no-store")
-        .bodyValue(EchoResult.success(token.getAudience().getFirst()));
   }
 
   private boolean hasTarget(Object target) {

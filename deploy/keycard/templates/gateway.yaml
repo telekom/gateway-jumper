@@ -72,7 +72,6 @@ spec:
             capabilities: {drop: [ALL]}
           env:
             {{- include "keycard.commonEnv" . | nindent 12 }}
-            - {name: JUMPER_KEYCARD_ROLE, value: gateway}
             - {name: SERVER_ADDRESS, value: "127.0.0.1"}
             - {name: MANAGEMENT_SERVER_ADDRESS, value: "0.0.0.0"}
             - {name: JUMPER_KEYCARD_CALLER, value: {{ required "caller required" $v.caller | quote }}}
