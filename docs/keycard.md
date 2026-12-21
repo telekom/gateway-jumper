@@ -35,9 +35,12 @@ gateway identity and scopes. It returns no credentials, headers or user IDs.
 Echo must return this JSON for a successful request without scopes or a not-before claim:
 
 ```json
-{"validated":true,"audience":"https://echo.example.invalid/api/v1","checked":["signature","alg","typ","iss","exp","aud","sub_profile","sub","keycard_app_id"]}
+{"validated":true,"audience":"https://echo.example.invalid/api/v1","requestId":"<gateway-request-id>","tokenSha256":"<lowercase-hex>","checked":["signature","alg","typ","iss","exp","aud","sub_profile","sub","keycard_app_id"]}
 ```
 
+Echo returns the gateway request ID and SHA-256 of the exact compact T2 string without the Bearer prefix.
+Jumper checks both fields and omits the fingerprint from the browser response. Echo reports its own checks.
+This correlates the request and token. It does not independently attest to Echo’s implementation.
 Add `nbf` when present and `scope` when the route requires upstream scopes. Order does not matter.
 The gateway compares the check set and audience with the expected values before returning a report.
 `t1` and `t2` contain selected claims, checked field names and required scopes. `echoChecks` records independent checks.
@@ -79,7 +82,6 @@ stack traces, HTTP bodies, tokens, credentials or user claims.
 | `EXCHANGE` | `invalid_grant`, `invalid_target`, `invalid_scope`, `exchange_rejected`, `gateway_auth_rejected`, `exchange_rate_limited`, `invalid_issued_token_type` | Inspect the peer status, Keycard Activity, gateway Secret and exchange response contract |
 | `T2` | `subject_mismatch`, `gateway_app_mismatch`, `upstream_scope_missing` | Verify the exchanged token represents the original user and expected gateway for Echo |
 | `UPSTREAM` | `upstream_http_error`, `upstream_redirect`, `invalid_echo_result` | Compare Echo's log for the same ID and the configured upstream endpoint |
-| `ECHO` | `audience_mismatch`, `not_user`, `gateway_app_mismatch` | Echo's own verification of the delegated credential |
 
 For exchange 400/403 responses, only recognized OAuth error codes are logged. Unknown
 codes and unreadable bodies become `exchange_rejected`. Provider descriptions are omitted.
@@ -87,7 +89,10 @@ codes and unreadable bodies become `exchange_rejected`. Provider descriptions ar
 the reported stage. `jwt_claim_validation_failed` covers the decoder's issuer and time
 checks; the decoder can reject a token before the application's individual checks run.
 
-## Deployment
+## Configuration
+
+The deployment repository owns the chart. Use its runbook for rollout and rollback.
+Expose `X-Keycard-Request-Id` and `X-Keycard-Failure` only on the pilot route. Exchange errors use `EXCHANGE:exchange_failed` in the browser.
 
 Run `./mvnw clean test -Dtest=KeycardGatewayTest` on Java 25. The test uses ephemeral
 signing keys, a stub zone and a stub resource server. Publish the image through the
@@ -119,16 +124,6 @@ The zone's `publish_exchange_credentials` job must provision `oauthSecret` with 
 `client_id` and `client_secret` in the workload namespace. Use the gateway application's
 confidential credential. Restart the gateway deployment after rotation. Never put the
 credential values in Helm values, the SPA config or the Echo deployment.
-
-From a runner with the pilot `KUBECONFIG` and access to the private cluster, set
-`JUMPER_IMAGE` to the published repository and digest. Run from the Jumper repository root:
-
-```sh
-helm lint deploy/keycard --strict -f "$VALUES" --set-string jumperImage="$JUMPER_IMAGE"
-helm upgrade --install keycard-gateway deploy/keycard -n workloads --atomic --wait --timeout 10m \
-  -f "$VALUES" --set-string jumperImage="$JUMPER_IMAGE"
-kubectl -n workloads get ingress keycard-gateway
-```
 
 Point the private gateway and Echo aliases at their respective internal load balancers
 after the targets are healthy. Both hosts need trusted certificates. The pilot ingress
