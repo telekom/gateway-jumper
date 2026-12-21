@@ -12,6 +12,8 @@ SPA → Kong → Jumper     GET gateway route, Bearer T1
 SPA ← Kong ← Jumper ← Echo      JSON result
 ```
 
+Jumper and Echo require the signed JWT header `typ: at+jwt` for both access tokens.
+They reject a missing type or a generic `JWT`.
 Jumper checks the signature and issuer against the configured zone. It requires an unexpired
 user token with a nonblank subject and a single exact route audience, including the path.
 The signed `keycard_app_id` and `client_id` must identify the configured SPA. `target` must

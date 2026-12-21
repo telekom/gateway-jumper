@@ -10,6 +10,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.github.tomakehurst.wiremock.WireMockServer;
+import com.nimbusds.jose.JOSEObjectType;
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
 import com.nimbusds.jose.crypto.RSASSASigner;
@@ -145,9 +146,14 @@ class KeycardGatewayTest {
   }
 
   private String sign(JWTClaimsSet.Builder claims) throws Exception {
+    return sign(claims, new JOSEObjectType("at+jwt"));
+  }
+
+  private String sign(JWTClaimsSet.Builder claims, JOSEObjectType type) throws Exception {
     var jwt =
         new SignedJWT(
-            new JWSHeader.Builder(JWSAlgorithm.RS256).keyID("pilot").build(), claims.build());
+            new JWSHeader.Builder(JWSAlgorithm.RS256).keyID("pilot").type(type).build(),
+            claims.build());
     jwt.sign(new RSASSASigner(key));
     return jwt.serialize();
   }
@@ -188,6 +194,26 @@ class KeycardGatewayTest {
                      "token_type":"Bearer", "access_token":"%s"}
                     """
                         .formatted(output))));
+  }
+
+  @Test
+  void rejectsMissingOrGenericTokenTypesBeforeExchangeOrForwarding() throws Exception {
+    // arrange
+    var user = claims(ROUTE, "alice");
+    var input = sign(user);
+    grant(input, sign(upstream("alice"), JOSEObjectType.JWT));
+
+    // act
+    var generic = call(sign(user, JOSEObjectType.JWT));
+    var missing = call(sign(user, null));
+    var invalidUpstream = call(input);
+
+    // assert
+    generic.expectStatus().isUnauthorized();
+    missing.expectStatus().isUnauthorized();
+    invalidUpstream.expectStatus().isEqualTo(502);
+    server.verify(1, postRequestedFor(urlEqualTo("/oauth/2/token")));
+    assertThat(echoCalls.get()).isZero();
   }
 
   @Test
@@ -349,7 +375,10 @@ class KeycardGatewayTest {
     var other = new RSAKeyGenerator(2048).keyID("pilot").generate();
     var jwt =
         new SignedJWT(
-            new JWSHeader.Builder(JWSAlgorithm.RS256).keyID("pilot").build(),
+            new JWSHeader.Builder(JWSAlgorithm.RS256)
+                .keyID("pilot")
+                .type(new JOSEObjectType("at+jwt"))
+                .build(),
             claims(ROUTE, "alice").build());
     jwt.sign(new RSASSASigner(other));
     call(jwt.serialize()).expectStatus().isUnauthorized();
