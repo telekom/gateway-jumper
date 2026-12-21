@@ -19,13 +19,7 @@ public record KeycardProperties(
     String spaClientId,
     Set<String> gatewayScopes,
     Set<String> upstreamScopes,
-    String gatewayApplication,
-    Role role) {
-
-  public enum Role {
-    GATEWAY,
-    ECHO
-  }
+    String gatewayApplication) {
 
   public KeycardProperties {
     requireHttps(issuer);
@@ -44,11 +38,10 @@ public record KeycardProperties(
       throw new IllegalArgumentException(
           "Expected distinct gateway and upstream resources with fixed paths");
     }
-    if (role == null || gatewayApplication == null || gatewayApplication.isBlank()) {
-      throw new IllegalArgumentException("Missing Keycard role or gateway application identifier");
+    if (gatewayApplication == null || gatewayApplication.isBlank()) {
+      throw new IllegalArgumentException("Missing gateway application identifier");
     }
-    if (role == Role.GATEWAY
-        && (caller == null || caller.isBlank() || spaClientId == null || spaClientId.isBlank())) {
+    if (caller == null || caller.isBlank() || spaClientId == null || spaClientId.isBlank()) {
       throw new IllegalArgumentException(
           "Both SPA application identifier and OAuth client ID are required");
     }

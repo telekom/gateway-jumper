@@ -1,9 +1,8 @@
 # Case 3A: delegated Echo through Kong and Jumper
 
 The SPA makes one GET. Jumper exchanges the route token (T1) for a separate user token
-(T2) for Echo. The same image runs in two deployments with the `keycard` Spring profile,
-which replaces the normal proxy, listener and event routes. Only the gateway role receives
-the OAuth credential. Neither role requires a local signing key.
+(T2) for an independent resource server. The `keycard` Spring profile replaces the normal proxy,
+listener and event routes. Only the gateway receives the OAuth credential.
 
 ```text
 SPA → Kong → Jumper     GET gateway route, Bearer T1
@@ -33,13 +32,17 @@ and any upstream scopes. It starts a fresh GET to the configured HTTPS target wi
 only. The separate Echo process independently verifies T2, its audience, user profile,
 gateway identity and scopes. It returns no credentials, headers or user IDs.
 
-Expected JSON in **Gateway calls**, using the example below:
+Echo must return this JSON for a successful request without scopes or a not-before claim:
 
 ```json
-{"stage":"upstream","validated":true,"audience":"https://echo.example.invalid/api/v1","subjectProfile":"user"}
+{"validated":true,"audience":"https://echo.example.invalid/api/v1","checked":["signature","alg","typ","iss","exp","aud","sub_profile","sub","keycard_app_id"]}
 ```
 
-The gateway accepts only this response contract and drops upstream headers. Responses are
+Add `nbf` when present and `scope` when the route requires upstream scopes. Order does not matter.
+The gateway compares the check set and audience with the expected values before returning a report.
+`t1` and `t2` contain selected claims, checked field names and required scopes. `echoChecks` records independent checks.
+`sameSubject` reports equality without disclosing the user ID. The SPA never receives the upstream bearer.
+The gateway drops upstream headers. Responses are
 bounded to 64 KiB. There is no redirect following, token fallback or gateway retry.
 
 | Result | Meaning |
@@ -56,7 +59,7 @@ token corresponds to the gateway application before declaring the pilot successf
 ## Trace a failed SPA call
 
 Open **Gateway calls** in the SPA and copy `X-Keycard-Request-Id` from the response
-headers. Kong exposes that header to the SPA. Search the gateway and Echo JSON logs by
+headers. `X-Keycard-Failure` carries a stage and a fixed reason code on failure. Search the gateway and Echo JSON logs by
 `request_id`. Jumper assigns a new ID per GET (including a retry), ignores browser-supplied
 IDs, and sends its ID to Echo. The ID is local to these services; use timestamps to compare
 with Keycard Activity. Preflight, ingress failures and unmatched routes may never reach the
@@ -87,7 +90,7 @@ checks; the decoder can reject a token before the application's individual check
 ## Deployment
 
 Run `./mvnw clean test -Dtest=KeycardGatewayTest` on Java 25. The test uses ephemeral
-signing keys, a stub zone and the Echo handler on a separate HTTP listener. Publish the image through the
+signing keys, a stub zone and a stub resource server. Publish the image through the
 project's image pipeline and use its digest. If needed, set `kongImage` to an approved
 mirror digest. `pullSecret` is for registry access only.
 
@@ -96,9 +99,7 @@ for `issuer` and `jwks`. Copy `spaClientId` and `audience` from the SPA's `clien
 `gatewayResource`. The SPA's `gatewayUrl` must equal the route URL. Use the SPA application
 identifier for `caller` and `poc_contract.routes.api.upstream_resource` for `expectedTarget`.
 Set `gatewayApplication` to the gateway application identifier, not the management ID or
-OAuth client ID. Set both scope lists from the applied route. `deployEcho: true` creates
-an independent upstream Deployment, Service and internal Ingress. Leave it false only
-if an existing upstream implements the same JSON contract and token checks.
+OAuth client ID. Set both scope lists from the applied route. Deploy the resource server separately.
 
 ```yaml
 spaOrigin: https://spa.example.invalid
@@ -112,7 +113,6 @@ gatewayScopes: []
 gatewayApplication: urn:example:gateway
 upstreamScopes: []
 oauthSecret: keycard-jumper
-deployEcho: true
 ```
 
 The zone's `publish_exchange_credentials` job must provision `oauthSecret` with keys
@@ -127,7 +127,7 @@ From a runner with the pilot `KUBECONFIG` and access to the private cluster, set
 helm lint deploy/keycard --strict -f "$VALUES" --set-string jumperImage="$JUMPER_IMAGE"
 helm upgrade --install keycard-gateway deploy/keycard -n workloads --atomic --wait --timeout 10m \
   -f "$VALUES" --set-string jumperImage="$JUMPER_IMAGE"
-kubectl -n workloads get ingress keycard-gateway keycard-gateway-echo
+kubectl -n workloads get ingress keycard-gateway
 ```
 
 Point the private gateway and Echo aliases at their respective internal load balancers

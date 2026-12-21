@@ -31,30 +31,18 @@ final class KeycardRequestLog {
     T1,
     EXCHANGE,
     T2,
-    UPSTREAM,
-    ECHO
+    UPSTREAM
   }
 
   private final String id;
-  private final KeycardProperties.Role role;
   private final long start = System.nanoTime();
   private volatile Stage stage;
   private volatile int peerStatus;
 
-  KeycardRequestLog(ServerRequest request, KeycardProperties.Role role) {
-    this.role = role;
-    String forwarded = request.headers().firstHeader(HEADER);
-    // The gateway always replaces browser-supplied IDs. Echo accepts only our UUID format.
-    boolean echo = role == KeycardProperties.Role.ECHO;
-    id =
-        echo
-                && forwarded != null
-                && forwarded.matches(
-                    "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
-            ? forwarded
-            : UUID.randomUUID().toString();
+  KeycardRequestLog(ServerRequest request) {
+    id = UUID.randomUUID().toString();
     request.exchange().getResponse().getHeaders().set(HEADER, id);
-    stage = echo ? Stage.ECHO : Stage.T1;
+    stage = Stage.T1;
   }
 
   String id() {
@@ -89,7 +77,7 @@ final class KeycardRequestLog {
     var response = ServerResponse.status(status).header(HttpHeaders.CACHE_CONTROL, "no-store");
     if (status == 401 && stage != Stage.UPSTREAM)
       response.header(HttpHeaders.WWW_AUTHENTICATE, "Bearer");
-    return response.build();
+    return response.header("X-Keycard-Failure", stage.name() + ":" + reason).build();
   }
 
   Mono<ServerResponse> failed(Throwable error) {
@@ -123,14 +111,14 @@ final class KeycardRequestLog {
     var event =
         log.atLevel(level)
             .addKeyValue("request_id", id)
-            .addKeyValue("role", role.name())
+            .addKeyValue("role", "GATEWAY")
             .addKeyValue("stage", stage.name())
             .addKeyValue("reason", reason)
             .addKeyValue("elapsed_ms", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start));
     if (status != 0) event.addKeyValue("status", status);
     if (peerStatus != 0) event.addKeyValue("peer_status", peerStatus);
     if (error != null) event.addKeyValue("exception_type", error.getClass().getSimpleName());
-    event.log("Keycard {} {}: {}", role, stage, reason);
+    event.log("Keycard GATEWAY {}: {}", stage, reason);
   }
 
   /** Only pass fixed diagnostic labels here, never input or exception text. */

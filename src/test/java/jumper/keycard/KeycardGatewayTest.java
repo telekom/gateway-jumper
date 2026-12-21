@@ -37,15 +37,11 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webtestclient.autoconfigure.AutoConfigureWebTestClient;
-import org.springframework.http.server.reactive.ReactorHttpHandlerAdapter;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.convention.TestBean;
 import org.springframework.test.web.reactive.server.WebTestClient;
 import org.springframework.web.reactive.function.client.ClientRequest;
 import org.springframework.web.reactive.function.client.WebClient;
-import org.springframework.web.reactive.function.server.RouterFunctions;
-import reactor.netty.DisposableServer;
-import reactor.netty.http.server.HttpServer;
 
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
@@ -57,7 +53,6 @@ import reactor.netty.http.server.HttpServer;
       "jumper.keycard.expected-target=https://api.example.invalid/api/v1",
       "jumper.keycard.caller=urn:test:spa",
       "jumper.keycard.spa-client-id=pilot-pkce",
-      "jumper.keycard.role=gateway",
       "jumper.keycard.gateway-application=urn:test:gateway",
       "jumper.keycard.client-id=gateway",
       "jumper.keycard.client-secret=test-only"
@@ -70,7 +65,6 @@ class KeycardGatewayTest {
   private static final String API = "https://api.example.invalid/api/v1";
   private static final WireMockServer server = new WireMockServer(options().dynamicPort());
   private static RSAKey key;
-  private static DisposableServer echo;
   private static final AtomicInteger echoCalls = new AtomicInteger();
   @Autowired WebTestClient browser;
   @TestBean WebClient keycardWebClient;
@@ -94,10 +88,6 @@ class KeycardGatewayTest {
                     assertThat(request.headers().getFirst("Cookie")).isNull();
                     assertThat(request.headers().getFirst("X-Remote-Api-Url")).isNull();
                     echoCalls.incrementAndGet();
-                    return next.exchange(
-                        ClientRequest.from(request)
-                            .url(URI.create("http://127.0.0.1:" + echo.port() + url.getRawPath()))
-                            .build());
                   }
                   return next.exchange(
                       ClientRequest.from(request)
@@ -105,26 +95,6 @@ class KeycardGatewayTest {
                           .build());
                 })
             .build();
-    var config =
-        new KeycardProperties(
-            URI.create(ISSUER),
-            URI.create(ISSUER + "/keys"),
-            URI.create(ROUTE),
-            URI.create(API),
-            null,
-            null,
-            null,
-            null,
-            "urn:test:gateway",
-            KeycardProperties.Role.ECHO);
-    var wiring = new KeycardConfiguration();
-    var routes = wiring.echoRoute(config, wiring.keycardDecoder(config, client));
-    echo =
-        HttpServer.create()
-            .host("127.0.0.1")
-            .port(0)
-            .handle(new ReactorHttpHandlerAdapter(RouterFunctions.toHttpHandler(routes)))
-            .bindNow();
     return client;
   }
 
@@ -157,7 +127,6 @@ class KeycardGatewayTest {
 
   @AfterAll
   static void stop() {
-    if (echo != null) echo.disposeNow();
     server.stop();
   }
 
@@ -203,6 +172,7 @@ class KeycardGatewayTest {
   }
 
   private void grant(String input, String output) {
+    stubEcho(output, false);
     server.stubFor(
         post("/oauth/2/token")
             .withBasicAuth("gateway", "test-only")
@@ -263,12 +233,10 @@ class KeycardGatewayTest {
     String id = result.getResponseHeaders().getFirst("X-Keycard-Request-Id");
     assertThat(id).isNotBlank().isNotEqualTo(supplied);
     var trace = events(id);
-    assertThat(trace).hasSize(2);
+    server.verify(
+        getRequestedFor(urlEqualTo("/api/v1")).withHeader(KeycardRequestLog.HEADER, equalTo(id)));
+    assertThat(trace).hasSize(1);
     assertThat(trace.get(0))
-        .containsEntry("role", "ECHO")
-        .containsEntry("stage", "ECHO")
-        .containsEntry("status", 200);
-    assertThat(trace.get(1))
         .containsEntry("role", "GATEWAY")
         .containsEntry("stage", "UPSTREAM")
         .containsEntry("peer_status", 200)
@@ -377,16 +345,31 @@ class KeycardGatewayTest {
   void exchangesEveryCallAndReturnsOnlyAnIndependentlyValidatedEchoResult() throws Exception {
     for (String pilot : List.of("alice", "bob", "alice")) {
       String t1 = sign(claims(ROUTE, pilot));
-      grant(t1, sign(upstream(pilot)));
+      var t2 =
+          sign(
+              upstream(pilot)
+                  .claim("email", "private@example.invalid")
+                  .claim(
+                      "act",
+                      Map.of("sub_profile", "app", "sub", "gateway", "private", "sensitive")));
+      grant(t1, t2);
       call(t1)
           .expectStatus()
           .isOk()
-          .expectBody()
-          .json(
-              """
-              {"stage":"upstream","validated":true,"subjectProfile":"user","audience":"https://api.example.invalid/api/v1"}
-              """,
-              org.springframework.test.json.JsonCompareMode.STRICT);
+          .expectBody(String.class)
+          .value(
+              body ->
+                  assertThat(body)
+                      .contains(
+                          "\"sameSubject\":true",
+                          "\"echoChecks\"",
+                          "\"t1\"",
+                          "\"t2\"",
+                          "\"act\"",
+                          ROUTE,
+                          API,
+                          "at+jwt")
+                      .doesNotContain(t1, t2, pilot, "sensitive", "private@example.invalid"));
     }
     server.verify(3, postRequestedFor(urlEqualTo("/oauth/2/token")));
     assertThat(echoCalls.get()).isEqualTo(3);
@@ -451,24 +434,36 @@ class KeycardGatewayTest {
     assertThat(echoCalls.get()).isZero();
   }
 
+  private void stubEcho(String output, boolean scoped) {
+    server.stubFor(
+        get("/api/v1")
+            .withHeader("Authorization", equalTo("Bearer " + output))
+            .willReturn(
+                okJson(
+                    """
+                    {"audience":"https://api.example.invalid/api/v1","validated":true,
+                     "checked":["signature","alg","typ","iss","exp","aud","sub_profile","sub","keycard_app_id"%s]}
+                    """
+                        .formatted(scoped ? ",\"scope\"" : ""))));
+  }
+
   @Test
-  void echoIndependentlyRejectsRouteTokenAndWrongActor() throws Exception {
-    var upstreamClient =
-        WebTestClient.bindToServer().baseUrl("http://127.0.0.1:" + echo.port()).build();
-    upstreamClient
-        .get()
-        .uri("/api/v1")
-        .header("Authorization", "Bearer " + sign(claims(ROUTE, "alice")))
-        .exchange()
+  void rejectsIncompleteEchoEvidence() throws Exception {
+    // arrange
+    var input = sign(claims(ROUTE, "alice"));
+    grant(input, sign(upstream("alice")));
+    server.stubFor(
+        get("/api/v1")
+            .willReturn(
+                okJson("{\"validated\":true,\"audience\":\"" + API + "\",\"checked\":[\"aud\"]}")));
+    // act
+    var response = call(input);
+    // assert
+    response
         .expectStatus()
-        .isUnauthorized();
-    upstreamClient
-        .get()
-        .uri("/api/v1")
-        .header("Authorization", "Bearer " + sign(claims(API, "alice")))
-        .exchange()
-        .expectStatus()
-        .isForbidden();
+        .isEqualTo(502)
+        .expectHeader()
+        .valueEquals("X-Keycard-Failure", "UPSTREAM:invalid_echo_result");
   }
 
   @Test
@@ -483,8 +478,7 @@ class KeycardGatewayTest {
             "pilot-pkce",
             Set.of("echo:call"),
             Set.of("api:read"),
-            "urn:test:gateway",
-            KeycardProperties.Role.GATEWAY);
+            "urn:test:gateway");
     var wiring = new KeycardConfiguration();
     var scoped =
         WebTestClient.bindToRouterFunction(
@@ -506,6 +500,7 @@ class KeycardGatewayTest {
     var input = sign(claims(ROUTE, "alice").claim("scope", "echo:call"));
     for (String scope : List.of("api:read-other", "api:read")) {
       var t2 = sign(upstream("alice").claim("scope", scope));
+      stubEcho(t2, true);
       server.stubFor(
           post("/oauth/2/token")
               .withFormParam("scope", equalTo("api:read"))
@@ -559,8 +554,7 @@ class KeycardGatewayTest {
                     "pilot-pkce",
                     null,
                     null,
-                    "urn:test:gateway",
-                    KeycardProperties.Role.GATEWAY))
+                    "urn:test:gateway"))
         .isInstanceOf(IllegalArgumentException.class);
   }
 }
